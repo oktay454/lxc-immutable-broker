@@ -1,0 +1,28 @@
+Source: lxc-immutable-broker
+Section: admin
+Priority: optional
+Maintainer: Oktay Aktoğan <iletisim@oktayaktogan.com.tr>
+Build-Depends: debhelper-compat (= 13),
+               dh-cargo (>= 31),
+               cargo:native,
+               rustc:native,
+               libstd-rust-dev,
+               librust-libc-dev (>= 0.2.150),
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+
+Package: lxc-immutable-broker
+Architecture: amd64
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+Recommends: lxc (>= 1:6.0),
+Built-Using: ${cargo:Built-Using},
+Static-Built-Using: ${cargo:Static-Built-Using},
+Description: controlled chattr +i/+a broker for unprivileged LXC containers
+ LXC seccomp notify proxy that lets software inside unprivileged containers
+ (e.g. Veeam Hardened Repository) set or clear the immutable and
+ append-only file attributes (FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR).
+ .
+ Only the configured repository directories on the host are affected; the
+ container never gains CAP_LINUX_IMMUTABLE. Every request that is not
+ authorized is handed back to the kernel, which denies it as usual.

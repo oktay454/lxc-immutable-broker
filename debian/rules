@@ -1,0 +1,12 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+
+%:
+	dh $@ --buildsystem cargo
+
+# dh-cargo ikiliği /usr/bin'e kurar; sistem hizmeti olduğu için /usr/sbin'e taşı.
+execute_after_dh_auto_install:
+	mkdir -p debian/lxc-immutable-broker/usr/sbin
+	mv debian/lxc-immutable-broker/usr/bin/lxc-immutable-broker debian/lxc-immutable-broker/usr/sbin/
+	rmdir debian/lxc-immutable-broker/usr/bin

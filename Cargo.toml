@@ -1,0 +1,18 @@
+[package]
+name = "lxc-immutable-broker"
+version = "0.1.0"
+edition = "2021"
+description = "LXC seccomp notify proxy: ayrıcalıksız kapsayıcılar için denetimli chattr +i/+a aracısı"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+libc = "0.2"
+
+[features]
+# YALNIZCA SINAMA İÇİN: open_by_handle_at yerine kapsayıcı görünümündeki yolu kullanır.
+# Üretim paketinde ASLA etkinleştirilmemeli.
+insecure-test = []
+
+[profile.release]
+lto = true
+codegen-units = 1

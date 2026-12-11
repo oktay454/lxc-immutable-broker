@@ -1,0 +1,48 @@
+.TH LXC-IMMUTABLE-BROKER 8 "Aralık 2026" "lxc-immutable-broker 0.1.0" "Sistem Yönetimi"
+.SH AD
+lxc-immutable-broker \- ayrıcalıksız LXC kapsayıcıları için denetimli chattr +i/+a aracısı
+.SH KULLANIM
+.B lxc-immutable-broker
+.RB [ \-\-socket
+.IR YOL ]
+.RB [ \-\-config\-dir
+.IR DİZİN ]
+.SH AÇIKLAMA
+LXC seccomp notify proxy hizmetidir. Kapsayıcının seccomp profilinde
+.B notify
+olarak işaretlenen FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR çağrılarını alır.
+Yalnızca immutable ve append-only bitleri değişiyorsa, çağıran kapsayıcının
+root kullanıcısıysa ve dosya izinli dizinin altındaysa işlemi ana makinede
+uygular. Diğer tüm istekler çekirdeğe geri bırakılır.
+.SH SEÇENEKLER
+.TP
+.BI \-\-socket " YOL"
+Dinlenecek SEQPACKET soketi. Varsayılan:
+.IR /run/lxc-immutable-broker/broker.sock .
+.TP
+.BI \-\-config\-dir " DİZİN"
+Kapsayıcı yapılandırmalarının dizini. Varsayılan:
+.IR /etc/lxc-immutable-broker .
+.SH DOSYALAR
+.TP
+.I /etc/lxc-immutable-broker/<cookie>.conf
+Kapsayıcı başına yapılandırma;
+.B allow = /ana/makine/dizini
+satırları içerir.
+.I <cookie>
+değeri kapsayıcının
+.B lxc.seccomp.notify.cookie
+ayarıdır.
+.TP
+.I /etc/lxc-immutable-broker/veeam.seccomp
+Kapsayıcılar için seccomp profili.
+.SH KAPSAYICI YAPILANDIRMASI
+.nf
+lxc.seccomp.profile = /etc/lxc-immutable-broker/veeam.seccomp
+lxc.seccomp.notify.proxy = unix:/run/lxc-immutable-broker/broker.sock
+lxc.seccomp.notify.cookie = ct101
+.fi
+.SH AYRICA BAKINIZ
+.BR lxc.container.conf (5),
+.BR chattr (1),
+.BR seccomp_unotify (2)

@@ -1,0 +1,39 @@
+[Unit]
+Description=LXC seccomp proxy: ayrıcalıksız kapsayıcılar için denetimli chattr +i/+a aracısı
+Documentation=file:///usr/share/doc/lxc-immutable-broker/README.md
+# Kapsayıcılar başlarken LXC bu sokete bağlanır; bağlanamazsa kapsayıcı başlamaz.
+Before=lxc.service lxc@.service pve-container@.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/lxc-immutable-broker --socket /run/lxc-immutable-broker/broker.sock --config-dir /etc/lxc-immutable-broker
+RuntimeDirectory=lxc-immutable-broker
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=1
+
+# Gerekli yetkiler:
+#   CAP_LINUX_IMMUTABLE  +i/+a koymak/kaldırmak
+#   CAP_FOWNER           sahibi olunmayan inode üzerinde FS_IOC_SETFLAGS
+#   CAP_DAC_READ_SEARCH  open_by_handle_at
+#   CAP_DAC_OVERRIDE     izinli dizini ve dosyayı salt-okunur açabilmek
+#   CAP_SYS_PTRACE       pidfd_getfd ve /proc/<pid>/ns/user erişimi
+CapabilityBoundingSet=CAP_LINUX_IMMUTABLE CAP_FOWNER CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# ProtectSystem=strict KULLANILMAZ: salt-okunur bağlamada FS_IOC_SETFLAGS EROFS döner.
+
+[Install]
+WantedBy=multi-user.target

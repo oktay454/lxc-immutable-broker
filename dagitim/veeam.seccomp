@@ -1,0 +1,14 @@
+2
+denylist
+reject_force_umount  # umount -f'e izin vermek için yorum satırı yapın; önerilmez
+[all]
+kexec_load errno 1
+open_by_handle_at errno 1
+init_module errno 1
+finit_module errno 1
+delete_module errno 1
+# lxc-immutable-broker: yalnızca bayrak yazan ioctl'ler aracıya yönlendirilir.
+# FS_IOC_SETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSSETXATTR
+ioctl notify [1,0x40086602,SCMP_CMP_EQ]
+ioctl notify [1,0x40046602,SCMP_CMP_EQ]
+ioctl notify [1,0x401c5820,SCMP_CMP_EQ]
