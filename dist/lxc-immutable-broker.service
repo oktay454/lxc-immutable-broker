@@ -1,0 +1,40 @@
+[Unit]
+Description=Immutable attribute broker for unprivileged LXC containers
+Documentation=man:lxc-immutable-broker(8)
+# LXC connects to the socket when a container starts; without it the start fails.
+Before=lxc.service lxc@.service pve-container@.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/lxc-immutable-broker
+RuntimeDirectory=lxc-immutable-broker
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=always
+RestartSec=1
+
+# Required capabilities:
+#   CAP_LINUX_IMMUTABLE  set/clear +i and +a
+#   CAP_FOWNER           FS_IOC_SETFLAGS on inodes not owned by root
+#   CAP_DAC_READ_SEARCH  open_by_handle_at
+#   CAP_DAC_OVERRIDE     open mount sources and target files read-only
+#   CAP_SYS_PTRACE       pidfd_getfd and /proc/<pid>/ns/user
+CapabilityBoundingSet=CAP_LINUX_IMMUTABLE CAP_FOWNER CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# ProtectSystem=strict must NOT be used: FS_IOC_SETFLAGS fails with EROFS
+# on a read-only mount.
+
+[Install]
+WantedBy=multi-user.target

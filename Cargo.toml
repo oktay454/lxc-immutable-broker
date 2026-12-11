@@ -1,16 +1,16 @@
 [package]
 name = "lxc-immutable-broker"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "LXC seccomp notify proxy: ayrıcalıksız kapsayıcılar için denetimli chattr +i/+a aracısı"
+description = "LXC seccomp notify proxy: manage immutable/append-only attributes from unprivileged containers"
 license = "GPL-2.0-or-later"
 
 [dependencies]
 libc = "0.2"
 
 [features]
-# YALNIZCA SINAMA İÇİN: open_by_handle_at yerine kapsayıcı görünümündeki yolu kullanır.
-# Üretim paketinde ASLA etkinleştirilmemeli.
+# TESTING ONLY: uses the caller's path view instead of open_by_handle_at.
+# Must NEVER be enabled for production builds.
 insecure-test = []
 
 [profile.release]

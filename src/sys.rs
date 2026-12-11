@@ -1,4 +1,4 @@
-//! Çekirdek arayüzleri: sabitler, yapılar ve ince libc sarmalayıcıları.
+//! Kernel interfaces: constants, structures and thin libc wrappers.
 
 use std::ffi::CString;
 use std::io;
@@ -177,7 +177,7 @@ pub fn fd_path(fd: RawFd) -> io::Result<PathBuf> {
 	std::fs::read_link(format!("/proc/self/fd/{fd}"))
 }
 
-/// `/proc/<pid>/mem` üzerinden kapsayıcı sürecinin belleğinden okur.
+/// Reads from the memory of a (container) process through `/proc/<pid>/mem`.
 pub fn read_mem(mem: RawFd, addr: u64, out: &mut [u8]) -> io::Result<()> {
 	if addr > i64::MAX as u64 {
 		return Err(io::Error::from_raw_os_error(libc::EFAULT));
@@ -205,7 +205,7 @@ pub fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
 pub fn pidfd_getfd(pidfd: RawFd, target: i32) -> io::Result<OwnedFd> {
 	let fd = cvt_long(unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd, target, 0) })?;
 	let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-	// pidfd_getfd FD_CLOEXEC'i kendisi koyar; yine de garantiye alalım.
+	// pidfd_getfd already sets FD_CLOEXEC; make sure anyway.
 	unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
 	Ok(fd)
 }
@@ -217,7 +217,7 @@ pub fn get_flags(fd: RawFd) -> io::Result<u32> {
 }
 
 pub fn set_flags(fd: RawFd, flags: u32) -> io::Result<()> {
-	// Çekirdek bu ioctl'de argümanı int olarak okur.
+	// The kernel reads this ioctl argument as an int.
 	let v: libc::c_int = flags as libc::c_int;
 	cvt(unsafe { libc::ioctl(fd, FS_IOC_SETFLAGS as libc::Ioctl, &v) })?;
 	Ok(())
@@ -234,8 +234,8 @@ pub fn set_xattr(fd: RawFd, x: &FsXattr) -> io::Result<()> {
 	Ok(())
 }
 
-/// Aynı inode'u ana makinedeki bağlama noktası (`mount_fd`) üzerinden yeniden açar.
-/// Kapsayıcının bağlama ad alanına (mount namespace) hiç dokunulmaz.
+/// Reopens the same inode through a host-side mount (`mount_fd`).
+/// The container's mount namespace is never consulted.
 pub fn reopen_by_handle(target: RawFd, mount_fd: RawFd) -> io::Result<OwnedFd> {
 	let mut fh = FileHandle {
 		handle_bytes: MAX_HANDLE_SZ as u32,
@@ -261,7 +261,7 @@ pub fn reopen_by_handle(target: RawFd, mount_fd: RawFd) -> io::Result<OwnedFd> {
 	Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
 }
 
-/// SOCK_SEQPACKET üzerinden ileti ve SCM_RIGHTS dosya tanıtıcılarını alır.
+/// Receives one SOCK_SEQPACKET message together with SCM_RIGHTS file descriptors.
 pub fn recv_with_fds(sock: RawFd, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
 	let mut iov = libc::iovec {
 		iov_base: buf.as_mut_ptr().cast(),
@@ -299,7 +299,7 @@ pub fn recv_with_fds(sock: RawFd, buf: &mut [u8]) -> io::Result<(usize, Vec<Owne
 		}
 	}
 	if msg.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
-		return Err(io::Error::new(io::ErrorKind::InvalidData, "ileti kırpıldı"));
+		return Err(io::Error::new(io::ErrorKind::InvalidData, "message truncated"));
 	}
 	Ok((n, fds))
 }
@@ -332,7 +332,8 @@ pub fn send_with_fds(sock: RawFd, data: &[u8], fds: &[RawFd]) -> io::Result<usiz
 	Ok(r as usize)
 }
 
-pub fn peer_uid(sock: RawFd) -> io::Result<u32> {
+/// Returns (pid, uid) of the peer process as recorded by the kernel at connect time.
+pub fn peer_cred(sock: RawFd) -> io::Result<(i32, u32)> {
 	let mut cred: libc::ucred = unsafe { zeroed() };
 	let mut len = size_of::<libc::ucred>() as libc::socklen_t;
 	cvt(unsafe {
@@ -344,7 +345,7 @@ pub fn peer_uid(sock: RawFd) -> io::Result<u32> {
 			&mut len,
 		)
 	})?;
-	Ok(cred.uid)
+	Ok((cred.pid, cred.uid))
 }
 
 pub fn unix_addr(path: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
@@ -399,7 +400,7 @@ pub fn accept(listener: RawFd) -> io::Result<OwnedFd> {
 	}
 }
 
-/// Hizalanmamış tampondan yapı okur.
+/// Reads a structure from an unaligned buffer.
 pub fn read_struct<T: Copy>(buf: &[u8], off: usize) -> Option<T> {
 	if buf.len() < off + size_of::<T>() {
 		return None;

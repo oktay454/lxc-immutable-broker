@@ -1,18 +1,24 @@
-//! SINAMA ARACI: LXC izleyicisinin seccomp proxy davranışını taklit eder.
+//! TEST TOOL: emulates the seccomp proxy behaviour of an LXC monitor.
 //!
-//! Kullanım: fake_monitor SOKET COOKIE DOSYA (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]
+//! Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]
 //!
-//! Çocuk süreç seccomp bildirim süzgeci kurar ve DOSYA üzerinde bayrak değiştirir;
-//! ana süreç bildirimi LXC ile aynı biçimde aracıya iletir ve yanıtı çekirdeğe verir.
+//! The tool re-executes itself under the process title "[lxc monitor] LXCPATH NAME",
+//! exactly like LXC does, so the broker identifies the container the real way.
+//! A child process installs a seccomp notify filter and changes a flag on FILE;
+//! the parent forwards the notification to the broker in LXC's format and passes
+//! the answer to the kernel.
 
-use std::mem::{size_of, zeroed};
+use std::mem::size_of;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 
 use lxc_immutable_broker::sys::{self, *};
 
-fn die(msg: &str) -> ! {
-	eprintln!("fake_monitor: {msg}: {}", std::io::Error::last_os_error());
+const MONITOR_TITLE: &str = "[lxc monitor]";
+
+fn die(message: &str) -> ! {
+	eprintln!("fake_monitor: {message}: {}", std::io::Error::last_os_error());
 	std::process::exit(1);
 }
 
@@ -21,25 +27,25 @@ fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
 }
 
 fn install_filter() -> RawFd {
-	const LD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
-	const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
-	const RET: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
-	const NOTIF: u32 = 0x7fc0_0000;
+	const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+	const JUMP_EQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+	const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+	const USER_NOTIF: u32 = 0x7fc0_0000;
 	const ALLOW: u32 = 0x7fff_0000;
-	let prog = [
-		bpf(LD, 0, 0, 4),                                // arch
-		bpf(JEQ, 0, 6, AUDIT_ARCH_X86_64),               // değilse ALLOW
-		bpf(LD, 0, 0, 0),                                // nr
-		bpf(JEQ, 0, 4, NR_IOCTL_X86_64 as u32),          // değilse ALLOW
-		bpf(LD, 0, 0, 24),                               // args[1] alt 32 bit
-		bpf(JEQ, 1, 0, FS_IOC_SETFLAGS as u32),          //
-		bpf(JEQ, 0, 1, FS_IOC_FSSETXATTR as u32),        //
-		bpf(RET, 0, 0, NOTIF),
-		bpf(RET, 0, 0, ALLOW),
+	let program = [
+		bpf(LOAD, 0, 0, 4),                              // arch
+		bpf(JUMP_EQ, 0, 6, AUDIT_ARCH_X86_64),           // otherwise ALLOW
+		bpf(LOAD, 0, 0, 0),                              // nr
+		bpf(JUMP_EQ, 0, 4, NR_IOCTL_X86_64 as u32),      // otherwise ALLOW
+		bpf(LOAD, 0, 0, 24),                             // low 32 bits of args[1]
+		bpf(JUMP_EQ, 1, 0, FS_IOC_SETFLAGS as u32),      //
+		bpf(JUMP_EQ, 0, 1, FS_IOC_FSSETXATTR as u32),    //
+		bpf(RETURN, 0, 0, USER_NOTIF),
+		bpf(RETURN, 0, 0, ALLOW),
 	];
 	let fprog = libc::sock_fprog {
-		len: prog.len() as u16,
-		filter: prog.as_ptr() as *mut _,
+		len: program.len() as u16,
+		filter: program.as_ptr() as *mut _,
 	};
 	unsafe {
 		if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -53,124 +59,148 @@ fn install_filter() -> RawFd {
 	}
 }
 
-fn child(sock: RawFd, file: &str, change: &str, mode: &str) -> ! {
+fn run_child(sock: RawFd, file: &str, change: &str, mode: &str) -> ! {
 	let listener = install_filter();
-	sys::send_with_fds(sock, b"L", &[listener]).unwrap_or_else(|_| die("listener gönderilemedi"));
+	sys::send_with_fds(sock, b"L", &[listener]).unwrap_or_else(|_| die("cannot send listener"));
 	unsafe { libc::close(listener) };
 
-	let fd = sys::open(Path::new(file), libc::O_RDONLY | libc::O_NONBLOCK).unwrap_or_else(|_| die("dosya açılamadı"));
-	let (on, bit_fl, bit_x) = match change {
+	let fd = sys::open(Path::new(file), libc::O_RDONLY | libc::O_NONBLOCK).unwrap_or_else(|_| die("cannot open file"));
+	let (enable, flag_bit, xflag_bit) = match change {
 		"+i" => (true, FS_IMMUTABLE_FL, FS_XFLAG_IMMUTABLE),
 		"-i" => (false, FS_IMMUTABLE_FL, FS_XFLAG_IMMUTABLE),
 		"+a" => (true, FS_APPEND_FL, FS_XFLAG_APPEND),
 		"-a" => (false, FS_APPEND_FL, FS_XFLAG_APPEND),
-		"+A" => (true, 0x80, 0x40), // noatime: aracının ilgilenmemesi gereken bayrak
+		"+A" => (true, 0x80, 0x40), // noatime: the broker must ignore it
 		"-A" => (false, 0x80, 0x40),
-		_ => die("bilinmeyen değişiklik"),
+		_ => die("unknown change"),
 	};
-	let r = if mode == "fsxattr" {
-		let mut x = sys::get_xattr(fd.as_raw_fd()).unwrap_or_else(|_| die("FSGETXATTR"));
-		x.xflags = if on { x.xflags | bit_x } else { x.xflags & !bit_x };
-		sys::set_xattr(fd.as_raw_fd(), &x)
+	let result = if mode == "fsxattr" {
+		let mut xattr = sys::get_xattr(fd.as_raw_fd()).unwrap_or_else(|_| die("FSGETXATTR"));
+		xattr.xflags = if enable { xattr.xflags | xflag_bit } else { xattr.xflags & !xflag_bit };
+		sys::set_xattr(fd.as_raw_fd(), &xattr)
 	} else {
-		let f = sys::get_flags(fd.as_raw_fd()).unwrap_or_else(|_| die("GETFLAGS"));
-		sys::set_flags(fd.as_raw_fd(), if on { f | bit_fl } else { f & !bit_fl })
+		let flags = sys::get_flags(fd.as_raw_fd()).unwrap_or_else(|_| die("GETFLAGS"));
+		sys::set_flags(fd.as_raw_fd(), if enable { flags | flag_bit } else { flags & !flag_bit })
 	};
-	match r {
+	match result {
 		Ok(()) => {
-			println!("çocuk: {mode} {change} BAŞARILI");
+			println!("child: {mode} {change} OK");
 			std::process::exit(0)
 		}
-		Err(e) => {
-			println!("çocuk: {mode} {change} HATA: {e}");
+		Err(error) => {
+			println!("child: {mode} {change} ERROR: {error}");
 			std::process::exit(3)
 		}
 	}
 }
 
-fn main() {
-	let a: Vec<String> = std::env::args().collect();
-	if a.len() < 5 {
-		eprintln!("Kullanım: fake_monitor SOKET COOKIE DOSYA (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]");
-		std::process::exit(2);
+fn exit_with_child(pid: i32, options: i32) -> Option<i32> {
+	let mut status = 0;
+	if unsafe { libc::waitpid(pid, &mut status, options) } == pid {
+		let code = libc::WEXITSTATUS(status);
+		println!("monitor: child exit code {code}");
+		std::process::exit(code);
 	}
-	let mode = a.get(5).map(String::as_str).unwrap_or("setflags").to_string();
-	let mut sp = [0 as RawFd; 2];
-	if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, sp.as_mut_ptr()) } != 0 {
+	None
+}
+
+fn main() {
+	let args: Vec<String> = std::env::args().collect();
+
+	// Phase 1: re-execute under the LXC monitor title; pass the rest via environment.
+	if !args[0].starts_with(MONITOR_TITLE) {
+		if args.len() < 6 {
+			eprintln!("Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]");
+			std::process::exit(2);
+		}
+		let error = std::process::Command::new("/proc/self/exe")
+			.arg0(MONITOR_TITLE)
+			.args([&args[2], &args[3]])
+			.env("FAKE_MONITOR_SOCKET", &args[1])
+			.env("FAKE_MONITOR_FILE", &args[4])
+			.env("FAKE_MONITOR_CHANGE", &args[5])
+			.env("FAKE_MONITOR_MODE", args.get(6).map(String::as_str).unwrap_or("setflags"))
+			.exec();
+		die(&format!("exec: {error}"));
+	}
+
+	let env = |name: &str| std::env::var(name).unwrap_or_else(|_| die(name));
+	let socket_path = env("FAKE_MONITOR_SOCKET");
+	let file = env("FAKE_MONITOR_FILE");
+	let change = env("FAKE_MONITOR_CHANGE");
+	let mode = env("FAKE_MONITOR_MODE");
+
+	let mut pair = [0 as RawFd; 2];
+	if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, pair.as_mut_ptr()) } != 0 {
 		die("socketpair");
 	}
-	let pid = unsafe { libc::fork() };
-	if pid == 0 {
-		child(sp[1], &a[3], &a[4], &mode);
+	let child_pid = unsafe { libc::fork() };
+	if child_pid == 0 {
+		run_child(pair[1], &file, &change, &mode);
 	}
-	unsafe { libc::close(sp[1]) };
+	unsafe { libc::close(pair[1]) };
 
-	let mut b = [0u8; 8];
-	let (_, mut fds) = sys::recv_with_fds(sp[0], &mut b).unwrap_or_else(|_| die("listener alınamadı"));
-	let notify: OwnedFd = fds.pop().unwrap_or_else(|| die("listener yok"));
+	let mut byte = [0u8; 8];
+	let (_, mut fds) = sys::recv_with_fds(pair[0], &mut byte).unwrap_or_else(|_| die("cannot receive listener"));
+	let notify: OwnedFd = fds.pop().unwrap_or_else(|| die("no listener"));
 
 	let mut sizes = SeccompNotifSizes::default();
 	if unsafe { libc::syscall(libc::SYS_seccomp, 3 /* GET_NOTIF_SIZES */, 0, &mut sizes) } != 0 {
 		die("GET_NOTIF_SIZES");
 	}
-	let broker = sys::seqpacket_connect(Path::new(&a[1])).unwrap_or_else(|_| die("aracıya bağlanılamadı"));
+	let broker = sys::seqpacket_connect(Path::new(&socket_path)).unwrap_or_else(|_| die("cannot connect to broker"));
 
-	// Çocuk bitene kadar bildirimleri işle (LXC'nin seccomp_notify_handler'ı gibi).
+	// Handle notifications until the child exits (like LXC's seccomp_notify_handler).
 	loop {
-		let mut pfd = libc::pollfd { fd: notify.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-		let pr = unsafe { libc::poll(&mut pfd, 1, 200) };
-		if pr == 0 {
-			let mut st = 0;
-			if unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) } == pid {
-				println!("izleyici: çocuk çıkış kodu {}", libc::WEXITSTATUS(st));
-				std::process::exit(libc::WEXITSTATUS(st));
-			}
+		let mut poll_fd = libc::pollfd {
+			fd: notify.as_raw_fd(),
+			events: libc::POLLIN,
+			revents: 0,
+		};
+		if unsafe { libc::poll(&mut poll_fd, 1, 200) } == 0 {
+			exit_with_child(child_pid, libc::WNOHANG);
 			continue;
 		}
-		if pfd.revents & libc::POLLHUP != 0 {
-			let mut st = 0;
-			unsafe { libc::waitpid(pid, &mut st, 0) };
-			println!("izleyici: çocuk çıkış kodu {}", libc::WEXITSTATUS(st));
-			std::process::exit(libc::WEXITSTATUS(st));
+		if poll_fd.revents & libc::POLLHUP != 0 {
+			exit_with_child(child_pid, 0);
 		}
-		let mut req = vec![0u8; sizes.seccomp_notif as usize];
-		if unsafe { libc::ioctl(notify.as_raw_fd(), SECCOMP_IOCTL_NOTIF_RECV as libc::Ioctl, req.as_mut_ptr()) } != 0 {
+		let mut request = vec![0u8; sizes.seccomp_notif as usize];
+		if unsafe { libc::ioctl(notify.as_raw_fd(), SECCOMP_IOCTL_NOTIF_RECV as libc::Ioctl, request.as_mut_ptr()) } != 0 {
 			continue;
 		}
-		let n: SeccompNotif = sys::read_struct(&req, 0).unwrap();
-		println!("izleyici: bildirim id={} pid={} cmd={:#x}", n.id, n.pid, n.data.args[1]);
-		let proc_dir = sys::open(Path::new(&format!("/proc/{}", n.pid)), libc::O_RDONLY | libc::O_DIRECTORY).unwrap_or_else(|_| die("/proc/pid"));
-		let mem = sys::open(Path::new(&format!("/proc/{}/mem", n.pid)), libc::O_RDWR).unwrap_or_else(|_| die("/proc/pid/mem"));
-		if !sys::notif_id_valid(notify.as_raw_fd(), n.id) {
-			die("id geçersiz");
+		let notif: SeccompNotif = sys::read_struct(&request, 0).unwrap();
+		println!("monitor: notification pid={} cmd={:#x}", notif.pid, notif.data.args[1]);
+		let proc_dir = sys::open(Path::new(&format!("/proc/{}", notif.pid)), libc::O_RDONLY | libc::O_DIRECTORY).unwrap_or_else(|_| die("/proc/pid"));
+		let mem = sys::open(Path::new(&format!("/proc/{}/mem", notif.pid)), libc::O_RDWR).unwrap_or_else(|_| die("/proc/pid/mem"));
+		if !sys::notif_id_valid(notify.as_raw_fd(), notif.id) {
+			die("notification id no longer valid");
 		}
-		let cookie = a[2].as_bytes();
-		let hdr = ProxyMsgHeader {
+		let header = ProxyMsgHeader {
 			reserved: 0,
 			monitor_pid: unsafe { libc::getpid() },
 			init_pid: unsafe { libc::getpid() },
 			sizes,
-			cookie_len: cookie.len() as u64,
+			cookie_len: 0,
 		};
-		let hsz = size_of::<ProxyMsgHeader>();
-		let base = hsz + sizes.seccomp_notif as usize + sizes.seccomp_notif_resp as usize;
-		let mut msg = vec![0u8; base + cookie.len()];
-		sys::write_struct(&mut msg, 0, &hdr);
-		msg[hsz..hsz + req.len()].copy_from_slice(&req);
-		msg[base..].copy_from_slice(cookie);
-		sys::send_with_fds(broker.as_raw_fd(), &msg, &[proc_dir.as_raw_fd(), mem.as_raw_fd(), notify.as_raw_fd()]).unwrap_or_else(|_| die("aracıya gönderilemedi"));
-		let mut rb = vec![0u8; msg.len()];
-		let (rn, _) = sys::recv_with_fds(broker.as_raw_fd(), &mut rb).unwrap_or_else(|_| die("aracıdan yanıt alınamadı"));
-		if rn != base {
-			eprintln!("izleyici: yanıt boyutu {rn} != {base}");
+		let header_size = size_of::<ProxyMsgHeader>();
+		let base_size = header_size + sizes.seccomp_notif as usize + sizes.seccomp_notif_resp as usize;
+		let mut message = vec![0u8; base_size];
+		sys::write_struct(&mut message, 0, &header);
+		message[header_size..header_size + request.len()].copy_from_slice(&request);
+		sys::send_with_fds(broker.as_raw_fd(), &message, &[proc_dir.as_raw_fd(), mem.as_raw_fd(), notify.as_raw_fd()])
+			.unwrap_or_else(|_| die("cannot send to broker"));
+		let mut reply = vec![0u8; base_size];
+		let (reply_size, _) = sys::recv_with_fds(broker.as_raw_fd(), &mut reply).unwrap_or_else(|_| die("no reply from broker"));
+		if reply_size != base_size {
+			eprintln!("monitor: reply size {reply_size} != {base_size}");
 			std::process::exit(1);
 		}
-		let resp: SeccompNotifResp = sys::read_struct(&rb, hsz + sizes.seccomp_notif as usize).unwrap();
-		println!("izleyici: yanıt error={} flags={}", resp.error, resp.flags);
-		let mut rbuf: [u8; 24] = unsafe { zeroed() };
-		sys::write_struct(&mut rbuf, 0, &resp);
-		if unsafe { libc::ioctl(notify.as_raw_fd(), SECCOMP_IOCTL_NOTIF_SEND as libc::Ioctl, rbuf.as_mut_ptr()) } != 0 {
-			eprintln!("izleyici: NOTIF_SEND: {}", std::io::Error::last_os_error());
+		let response: SeccompNotifResp = sys::read_struct(&reply, header_size + sizes.seccomp_notif as usize).unwrap();
+		println!("monitor: reply error={} flags={}", response.error, response.flags);
+		let mut raw_response = [0u8; size_of::<SeccompNotifResp>()];
+		sys::write_struct(&mut raw_response, 0, &response);
+		if unsafe { libc::ioctl(notify.as_raw_fd(), SECCOMP_IOCTL_NOTIF_SEND as libc::Ioctl, raw_response.as_mut_ptr()) } != 0 {
+			eprintln!("monitor: NOTIF_SEND: {}", std::io::Error::last_os_error());
 		}
 	}
 }

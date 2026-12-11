@@ -1,0 +1,17 @@
+2
+denylist
+# EN: Same rules as LXC's default common.seccomp, plus the notify rules below.
+# TR: LXC'nin varsayılan common.seccomp kuralları ve aşağıdaki notify kuralları.
+reject_force_umount
+[all]
+kexec_load errno 1
+open_by_handle_at errno 1
+init_module errno 1
+finit_module errno 1
+delete_module errno 1
+# EN: Only the attribute-writing ioctls are forwarded to lxc-immutable-broker.
+# TR: Yalnızca öznitelik yazan ioctl'ler lxc-immutable-broker'a yönlendirilir.
+# FS_IOC_SETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSSETXATTR
+ioctl notify [1,0x40086602,SCMP_CMP_EQ]
+ioctl notify [1,0x40046602,SCMP_CMP_EQ]
+ioctl notify [1,0x401c5820,SCMP_CMP_EQ]

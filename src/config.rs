@@ -1,53 +1,130 @@
-//! Kapsayıcı başına yapılandırma: <config-dir>/<cookie>.conf
+//! Broker configuration file (default: /etc/lxc-immutable-broker/broker.conf).
 //!
-//! Biçim:
-//!     # yorum
-//!     allow = /srv/veeam/ct101
-//!     allow = /srv/veeam/ct101-ikinci
+//! ```text
+//! # Global: bind mount sources below these host directories are eligible.
+//! mount_root = /srv/backup
 //!
-//! `cookie` değeri kapsayıcının LXC yapılandırmasındaki `lxc.seccomp.notify.cookie`
-//! değeridir. Kapsayıcı kendi LXC yapılandırmasını değiştiremediği için güvenilirdir.
+//! # Per container (LXC container name): additional eligible host directories.
+//! [backup01]
+//! allow = /data/archive
+//! ```
+//!
+//! A file is permitted only if its host path is inside one of the container's
+//! own writable bind mount sources AND inside one of the eligible directories
+//! (`mount_root` entries plus that container's `allow` entries).
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub struct ContainerConfig {
-	/// Ana makine görünümünde, standartlaştırılmış (canonical) izinli dizinler.
-	pub allow: Vec<PathBuf>,
+use crate::lxc;
+use crate::t;
+
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/lxc-immutable-broker/broker.conf";
+
+#[derive(Debug, Default)]
+pub struct BrokerConfig {
+	pub mount_roots: Vec<PathBuf>,
+	pub container_allows: HashMap<String, Vec<PathBuf>>,
 }
 
-fn valid_cookie(c: &str) -> bool {
-	!c.is_empty() && c.len() <= 128 && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.') && !c.starts_with('.')
-}
-
-pub fn load(dir: &Path, cookie: &str) -> io::Result<ContainerConfig> {
-	if !valid_cookie(cookie) {
-		return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("geçersiz cookie: {cookie:?}")));
+impl BrokerConfig {
+	/// Eligible host directories for the given container.
+	pub fn roots_for(&self, container: &str) -> Vec<PathBuf> {
+		let mut roots = self.mount_roots.clone();
+		if let Some(extra) = self.container_allows.get(container) {
+			roots.extend(extra.iter().cloned());
+		}
+		roots
 	}
-	let path = dir.join(format!("{cookie}.conf"));
-	let text = fs::read_to_string(&path)?;
-	let mut allow = Vec::new();
-	for (no, line) in text.lines().enumerate() {
-		let line = line.trim();
-		if line.is_empty() || line.starts_with('#') {
+}
+
+/// Loads the configuration. A missing file yields an empty configuration,
+/// in which case nothing is permitted.
+pub fn load(path: &Path) -> io::Result<BrokerConfig> {
+	match fs::read_to_string(path) {
+		Ok(text) => parse(&text, path),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BrokerConfig::default()),
+		Err(error) => Err(error),
+	}
+}
+
+fn invalid(origin: &Path, line_no: usize, message: String) -> io::Error {
+	io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: {message}", origin.display(), line_no))
+}
+
+fn host_path(value: &str) -> Option<PathBuf> {
+	if !value.starts_with('/') {
+		return None;
+	}
+	// Resolve symlinks so that comparisons use the real host path.
+	Some(fs::canonicalize(value).unwrap_or_else(|_| PathBuf::from(value)))
+}
+
+pub fn parse(text: &str, origin: &Path) -> io::Result<BrokerConfig> {
+	let mut config = BrokerConfig::default();
+	let mut section: Option<String> = None;
+
+	for (index, raw_line) in text.lines().enumerate() {
+		let line_no = index + 1;
+		let line = raw_line.trim();
+		if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
 			continue;
 		}
-		let Some((k, v)) = line.split_once('=') else {
-			return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: '=' yok", path.display(), no + 1)));
-		};
-		match k.trim() {
-			"allow" => {
-				let p = fs::canonicalize(v.trim())?;
-				if p == Path::new("/") {
-					return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: '/' izinli olamaz", path.display(), no + 1)));
-				}
-				allow.push(p);
+		if let Some(inner) = line.strip_prefix('[') {
+			let Some(name) = inner.strip_suffix(']').map(str::trim) else {
+				return Err(invalid(origin, line_no, t!("unterminated section header", "kapanmamış bölüm başlığı")));
+			};
+			if !lxc::valid_container_name(name) {
+				return Err(invalid(origin, line_no, t!("invalid container name: {name:?}", "geçersiz kapsayıcı adı: {name:?}")));
 			}
-			other => {
-				return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}:{}: bilinmeyen anahtar {other:?}", path.display(), no + 1)));
+			config.container_allows.entry(name.to_string()).or_default();
+			section = Some(name.to_string());
+			continue;
+		}
+		let Some((key, value)) = line.split_once('=') else {
+			return Err(invalid(origin, line_no, t!("expected 'key = value'", "'anahtar = değer' bekleniyordu")));
+		};
+		let key = key.trim();
+		let value = value.trim();
+		let Some(path) = host_path(value) else {
+			return Err(invalid(origin, line_no, t!("absolute path expected: {value:?}", "mutlak yol bekleniyordu: {value:?}")));
+		};
+		match (&section, key) {
+			(None, "mount_root") => config.mount_roots.push(path),
+			(Some(name), "allow") => config.container_allows.get_mut(name).unwrap().push(path),
+			(None, other) | (Some(_), other) => {
+				return Err(invalid(origin, line_no, t!("unknown key here: {other:?}", "burada bilinmeyen anahtar: {other:?}")));
 			}
 		}
 	}
-	Ok(ContainerConfig { allow })
+	Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn parses_roots_and_sections() {
+		let text = "# comment\nmount_root = /nonexistent/backup\n\n[ct101]\nallow = /nonexistent/extra\n[ct102]\n";
+		let config = parse(text, Path::new("test.conf")).unwrap();
+		assert_eq!(config.mount_roots, vec![PathBuf::from("/nonexistent/backup")]);
+		assert_eq!(
+			config.roots_for("ct101"),
+			vec![PathBuf::from("/nonexistent/backup"), PathBuf::from("/nonexistent/extra")]
+		);
+		assert_eq!(config.roots_for("ct102"), vec![PathBuf::from("/nonexistent/backup")]);
+		assert_eq!(config.roots_for("other"), vec![PathBuf::from("/nonexistent/backup")]);
+	}
+
+	#[test]
+	fn rejects_bad_input() {
+		assert!(parse("mount_root = relative/path\n", Path::new("t")).is_err());
+		assert!(parse("allow = /x\n", Path::new("t")).is_err());
+		assert!(parse("[ct101]\nmount_root = /x\n", Path::new("t")).is_err());
+		assert!(parse("[a/b]\n", Path::new("t")).is_err());
+		assert!(parse("[ct101\n", Path::new("t")).is_err());
+	}
 }

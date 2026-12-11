@@ -1,0 +1,97 @@
+.TH LXC-IMMUTABLE-BROKER 8 "Aralık 2026" "lxc-immutable-broker 0.2.0" "Sistem Yönetimi"
+.SH AD
+lxc-immutable-broker \- ayrıcalıksız LXC kapsayıcıları için değişmezlik özniteliği aracısı
+.SH KULLANIM
+.B lxc-immutable-broker
+.RB [ \-\-socket
+.IR YOL ]
+.RB [ \-\-config
+.IR DOSYA ]
+.SH AÇIKLAMA
+Değişmezlik (+i) ve yalnızca-ekleme (+a) dosya özniteliklerini koymak ya da
+kaldırmak, ilk kullanıcı ad alanında CAP_LINUX_IMMUTABLE yetkisi gerektirir.
+Ayrıcalıksız bir kapsayıcının root kullanıcısında bu yetki hiçbir zaman yoktur.
+.B lxc-immutable-broker
+bir LXC seccomp notify proxy hizmetidir. Bu değişiklikleri kapsayıcı adına ana
+makinede yapar; kapsayıcıya hiçbir yetki vermez.
+.PP
+Yakalanan her FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR çağrısında değişiklik ancak
+şu koşulların tümü sağlanırsa uygulanır:
+.IP \(bu 2
+yalnızca değişmezlik / yalnızca-ekleme bitleri değişiyor;
+.IP \(bu 2
+çağıran kapsayıcının (kendi kullanıcı ad alanında) root'u ve orada
+CAP_LINUX_IMMUTABLE yetkisine sahip;
+.IP \(bu 2
+ana makinede yeniden açılan dosya, kapsayıcının kendi yazılabilir bind
+bağlamalarından birinin (LXC yapılandırmasından okunur) ve uygun bir dizinin
+.RB ( mount_root
+ya da kapsayıcıya özel
+.BR allow )
+içinde.
+.PP
+Diğer tüm istekler çekirdeğe geri bırakılır; çekirdek bunları her zamanki gibi
+reddeder.
+.PP
+Kapsayıcı, LXC izleyici sürecinden ("[lxc monitor] LXCPATH AD") tanınır;
+kapsayıcının bildirdiği hiçbir bilgiye güvenilmez.
+.SH SEÇENEKLER
+.TP
+.BI \-\-socket " YOL"
+Dinlenecek SEQPACKET soketi. Varsayılan:
+.IR /run/lxc-immutable-broker/broker.sock .
+.TP
+.BI \-\-config " DOSYA"
+Yapılandırma dosyası. Varsayılan:
+.IR /etc/lxc-immutable-broker/broker.conf .
+.TP
+.B \-\-help
+Kullanım bilgisini gösterir.
+.TP
+.B \-\-version
+Sürümü gösterir.
+.SH YAPILANDIRMA
+.nf
+mount_root = /srv/backup
+
+[backup01]
+allow = /data/archive
+.fi
+.PP
+.B mount_root
+(genel, tekrarlanabilir) ve
+.B allow
+.RB ( [ ad ]
+bölümü içinde, tekrarlanabilir) ana makine yollarıdır. Dosya her istekte
+yeniden okunur; değişiklikler için yeniden başlatma gerekmez. Hiç satır yoksa
+hiçbir şeye izin verilmez.
+.SH KAPSAYICI AYARI
+Kapsayıcı yapılandırmasına, dağıtımın include satırlarından sonra ekleyin:
+.PP
+.nf
+lxc.include = /usr/share/lxc-immutable-broker/lxc.conf
+.fi
+.PP
+Ardından kapsayıcıyı yeniden başlatın. Hizmet çalışmıyorsa bu satırı içeren
+kapsayıcılar başlayamaz.
+.SH DOSYALAR
+.TP
+.I /etc/lxc-immutable-broker/broker.conf
+Yapılandırma dosyası.
+.TP
+.I /usr/share/lxc-immutable-broker/lxc.conf
+LXC include dosyası (seccomp profili ve proxy soketi).
+.TP
+.I /usr/share/lxc-immutable-broker/immutable.seccomp
+Seccomp profili: LXC'nin varsayılan kuralları ve notify kuralları.
+.SH DİL
+LC_ALL, LC_MESSAGES ya da LANG "tr" ile başlıyorsa iletiler Türkçe, değilse
+İngilizce yazılır.
+.SH SINIRLAMALAR
+.B lxc.mount.fstab
+ile tanımlanan bağlamalar dikkate alınmaz. Yalnızca x86_64 (amd64) ana
+makineler desteklenir.
+.SH AYRICA BAKINIZ
+.BR lxc.container.conf (5),
+.BR chattr (1),
+.BR seccomp_unotify (2)

@@ -1,2 +1,4 @@
-dagitim/veeam.seccomp etc/lxc-immutable-broker/
-dagitim/lxc-immutable-broker.service usr/lib/systemd/system/
+dist/broker.conf etc/lxc-immutable-broker/
+dist/lxc.conf usr/share/lxc-immutable-broker/
+dist/immutable.seccomp usr/share/lxc-immutable-broker/
+dist/lxc-immutable-broker.service usr/lib/systemd/system/

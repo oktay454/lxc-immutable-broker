@@ -1,5 +1,19 @@
+lxc-immutable-broker (0.2.0) unstable; urgency=medium
+
+  * Identify the container through its LXC monitor process; the
+    lxc.seccomp.notify.cookie setting is no longer needed.
+  * Derive permitted directories from the container's writable bind mounts
+    (lxc.mount.entry, following lxc.include) intersected with mount_root
+    and per-container allow entries in a single broker.conf.
+  * Ship /usr/share/lxc-immutable-broker/lxc.conf so that a container needs
+    a single lxc.include line.
+  * English and Turkish messages selected by locale.
+  * English and Turkish documentation and manual pages.
+
+ -- Oktay Aktoğan <iletisim@oktayaktogan.com.tr>  Fri, 11 Dec 2026 19:30:00 +0300
+
 lxc-immutable-broker (0.1.0) unstable; urgency=medium
 
-  * İlk sürüm.
+  * Initial release.
 
  -- Oktay Aktoğan <iletisim@oktayaktogan.com.tr>  Fri, 11 Dec 2026 17:47:58 +0300

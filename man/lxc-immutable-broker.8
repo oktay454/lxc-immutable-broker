@@ -1,0 +1,95 @@
+.TH LXC-IMMUTABLE-BROKER 8 "December 2026" "lxc-immutable-broker 0.2.0" "System Administration"
+.SH NAME
+lxc-immutable-broker \- immutable attribute broker for unprivileged LXC containers
+.SH SYNOPSIS
+.B lxc-immutable-broker
+.RB [ \-\-socket
+.IR PATH ]
+.RB [ \-\-config
+.IR FILE ]
+.SH DESCRIPTION
+Setting or clearing the immutable (+i) and append-only (+a) file attributes
+requires CAP_LINUX_IMMUTABLE in the initial user namespace, which root of an
+unprivileged container never has.
+.B lxc-immutable-broker
+is an LXC seccomp notify proxy that performs these changes on the host on
+behalf of the container, without giving the container any capability.
+.PP
+For every intercepted FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR call the broker
+applies the change only if all of the following hold:
+.IP \(bu 2
+only the immutable / append-only bits change;
+.IP \(bu 2
+the caller is root of the container (its user namespace) and has
+CAP_LINUX_IMMUTABLE there;
+.IP \(bu 2
+the file, reopened on the host, is inside one of the container's own writable
+bind mounts (from its LXC configuration) and inside an eligible directory
+.RB ( mount_root
+or the container's
+.BR allow ).
+.PP
+Every other request is handed back to the kernel, which denies it as usual.
+.PP
+The container is identified through its LXC monitor process
+("[lxc monitor] LXCPATH NAME"); nothing reported by the container is trusted.
+.SH OPTIONS
+.TP
+.BI \-\-socket " PATH"
+Listening SEQPACKET socket. Default:
+.IR /run/lxc-immutable-broker/broker.sock .
+.TP
+.BI \-\-config " FILE"
+Configuration file. Default:
+.IR /etc/lxc-immutable-broker/broker.conf .
+.TP
+.B \-\-help
+Show usage.
+.TP
+.B \-\-version
+Show the version.
+.SH CONFIGURATION
+.nf
+mount_root = /srv/backup
+
+[backup01]
+allow = /data/archive
+.fi
+.PP
+.B mount_root
+(global, repeatable) and
+.B allow
+(inside a
+.BI [ name ]
+section, repeatable) are host paths. The file is read for every request;
+changes need no restart. Without entries nothing is permitted.
+.SH CONTAINER SETUP
+Add to the container configuration, after the distribution includes:
+.PP
+.nf
+lxc.include = /usr/share/lxc-immutable-broker/lxc.conf
+.fi
+.PP
+Then restart the container. While the service is not running, containers
+with this line cannot start.
+.SH FILES
+.TP
+.I /etc/lxc-immutable-broker/broker.conf
+Configuration file.
+.TP
+.I /usr/share/lxc-immutable-broker/lxc.conf
+LXC include file (seccomp profile and proxy socket).
+.TP
+.I /usr/share/lxc-immutable-broker/immutable.seccomp
+Seccomp profile: LXC's default rules plus the notify rules.
+.SH LANGUAGE
+Messages are printed in Turkish when LC_ALL, LC_MESSAGES or LANG starts with
+"tr", otherwise in English.
+.SH LIMITATIONS
+Mounts defined with
+.B lxc.mount.fstab
+are not taken into account. Only x86_64 (amd64) hosts are supported.
+.SH SEE ALSO
+.BR lxc.container.conf (5),
+.BR chattr (1),
+.BR seccomp_unotify (2)

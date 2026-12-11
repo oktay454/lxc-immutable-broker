@@ -1,97 +1,91 @@
-//! LXC `lxc.seccomp.notify.proxy` protokolü (LXC 6.0.x, src/lxc/seccomp.c).
+//! LXC `lxc.seccomp.notify.proxy` protocol (LXC 6.0.x, src/lxc/seccomp.c).
 //!
-//! LXC izleyicisi (monitor) → aracı, tek SEQPACKET iletisi:
+//! LXC monitor -> broker, one SEQPACKET message:
 //!     [ProxyMsgHeader][seccomp_notif (sizes.seccomp_notif)][seccomp_notif_resp][cookie]
-//!     SCM_RIGHTS: [ /proc/<pid> dizini, /proc/<pid>/mem, seccomp bildirim fd ]
-//! Aracı → LXC izleyicisi, cookie olmadan aynı düzen:
+//!     SCM_RIGHTS: [ /proc/<pid> directory, /proc/<pid>/mem, seccomp notify fd ]
+//! Broker -> LXC monitor, same layout without the cookie:
 //!     [ProxyMsgHeader][seccomp_notif][seccomp_notif_resp]
-//! İzleyici yanıttaki seccomp_notif_resp'i olduğu gibi çekirdeğe iletir
-//! (flags alanı dahil; SECCOMP_USER_NOTIF_FLAG_CONTINUE çalışır).
+//! The monitor passes the returned seccomp_notif_resp to the kernel unchanged
+//! (including flags, so SECCOMP_USER_NOTIF_FLAG_CONTINUE works).
+//! The cookie is not used: the container is identified from the monitor itself.
 
 use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::Path;
 
-use crate::broker::{self, Request, Verdict};
+use crate::broker::{self, Context, Request, Verdict};
 use crate::sys::{self, *};
+use crate::t;
 
-const HDR: usize = size_of::<ProxyMsgHeader>();
-const BUF_SIZE: usize = 64 * 1024;
+const HEADER_SIZE: usize = size_of::<ProxyMsgHeader>();
+const BUFFER_SIZE: usize = 64 * 1024;
 
-fn bad(msg: &str) -> io::Error {
-	io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
+fn protocol_error(message: String) -> io::Error {
+	io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// Bir LXC izleyici bağlantısını kapanana kadar işler.
-pub fn serve_connection(conn: OwnedFd, config_dir: &Path) -> io::Result<()> {
-	let mut buf = vec![0u8; BUF_SIZE];
+/// Serves one LXC monitor connection until it is closed.
+pub fn serve_connection(connection: OwnedFd, ctx: &Context) -> io::Result<()> {
+	let mut buffer = vec![0u8; BUFFER_SIZE];
 	loop {
-		let (n, fds) = sys::recv_with_fds(conn.as_raw_fd(), &mut buf)?;
-		if n == 0 {
+		let (length, fds) = sys::recv_with_fds(connection.as_raw_fd(), &mut buffer)?;
+		if length == 0 {
 			return Ok(());
 		}
-		let reply_len = process(&mut buf[..n], fds, config_dir)?;
-		let sent = sys::send_with_fds(conn.as_raw_fd(), &buf[..reply_len], &[])?;
-		if sent != reply_len {
-			return Err(bad("yanıt eksik gönderildi"));
+		let reply_length = process(&mut buffer[..length], fds, ctx)?;
+		let sent = sys::send_with_fds(connection.as_raw_fd(), &buffer[..reply_length], &[])?;
+		if sent != reply_length {
+			return Err(protocol_error(t!("short reply sent", "yanıt eksik gönderildi")));
 		}
 	}
 }
 
-/// İletiyi yerinde yanıta dönüştürür; yanıt uzunluğunu döndürür.
-pub fn process(buf: &mut [u8], fds: Vec<OwnedFd>, config_dir: &Path) -> io::Result<usize> {
-	let hdr: ProxyMsgHeader = sys::read_struct(buf, 0).ok_or_else(|| bad("başlık kısa"))?;
-	let sn = hdr.sizes.seccomp_notif as usize;
-	let sr = hdr.sizes.seccomp_notif_resp as usize;
-	if sn < size_of::<SeccompNotif>() || sr < size_of::<SeccompNotifResp>() {
-		return Err(bad("seccomp yapı boyutları beklenenden küçük"));
+/// Turns the message into the reply in place and returns the reply length.
+pub fn process(buffer: &mut [u8], fds: Vec<OwnedFd>, ctx: &Context) -> io::Result<usize> {
+	let header: ProxyMsgHeader = sys::read_struct(buffer, 0).ok_or_else(|| protocol_error(t!("header too short", "başlık kısa")))?;
+	let notif_size = header.sizes.seccomp_notif as usize;
+	let resp_size = header.sizes.seccomp_notif_resp as usize;
+	if notif_size < size_of::<SeccompNotif>() || resp_size < size_of::<SeccompNotifResp>() {
+		return Err(protocol_error(t!("seccomp structure sizes too small", "seccomp yapı boyutları beklenenden küçük")));
 	}
-	let base = HDR + sn + sr;
-	if buf.len() != base + hdr.cookie_len as usize {
-		return Err(bad("ileti boyutu tutarsız"));
+	let base_size = HEADER_SIZE + notif_size + resp_size;
+	if buffer.len() != base_size + header.cookie_len as usize {
+		return Err(protocol_error(t!("inconsistent message size", "ileti boyutu tutarsız")));
 	}
 	if fds.len() != 3 {
-		return Err(bad("3 dosya tanıtıcısı bekleniyordu"));
+		return Err(protocol_error(t!("expected 3 file descriptors", "3 dosya tanıtıcısı bekleniyordu")));
 	}
-	let notif: SeccompNotif = sys::read_struct(buf, HDR).unwrap();
-	let cookie = std::str::from_utf8(&buf[base..]).map_err(|_| bad("cookie UTF-8 değil"))?.to_string();
+	let notif: SeccompNotif = sys::read_struct(buffer, HEADER_SIZE).unwrap();
 
-	let req = Request {
+	let request = Request {
 		notif,
-		init_pid: hdr.init_pid,
-		cookie: &cookie,
+		init_pid: header.init_pid,
 		proc_dir: fds[0].as_raw_fd(),
 		mem: fds[1].as_raw_fd(),
 		notify: fds[2].as_raw_fd(),
 	};
-	let verdict = if cookie.is_empty() {
-		// cookie yoksa hangi kapsayıcı olduğunu bilemeyiz: dokunma.
-		Verdict::Continue
-	} else {
-		broker::decide(&req, config_dir)
-	};
+	let verdict = broker::decide(&request, ctx);
 	drop(fds);
 
-	let resp = match verdict {
+	let response = match verdict {
 		Verdict::Continue => SeccompNotifResp {
 			id: notif.id,
 			val: 0,
 			error: 0,
 			flags: SECCOMP_USER_NOTIF_FLAG_CONTINUE,
 		},
-		Verdict::Return(err) => SeccompNotifResp {
+		Verdict::Return(error) => SeccompNotifResp {
 			id: notif.id,
 			val: 0,
-			error: err,
+			error,
 			flags: 0,
 		},
 	};
-	let mut out_hdr = hdr;
-	out_hdr.reserved = 0;
-	out_hdr.cookie_len = 0;
-	sys::write_struct(buf, 0, &out_hdr);
-	buf[HDR + sn..base].fill(0);
-	sys::write_struct(buf, HDR + sn, &resp);
-	Ok(base)
+	let mut reply_header = header;
+	reply_header.reserved = 0;
+	reply_header.cookie_len = 0;
+	sys::write_struct(buffer, 0, &reply_header);
+	buffer[HEADER_SIZE + notif_size..base_size].fill(0);
+	sys::write_struct(buffer, HEADER_SIZE + notif_size, &response);
+	Ok(base_size)
 }

@@ -18,11 +18,13 @@ Depends: ${misc:Depends},
 Recommends: lxc (>= 1:6.0),
 Built-Using: ${cargo:Built-Using},
 Static-Built-Using: ${cargo:Static-Built-Using},
-Description: controlled chattr +i/+a broker for unprivileged LXC containers
+Description: immutable attribute broker for unprivileged LXC containers
  LXC seccomp notify proxy that lets software inside unprivileged containers
- (e.g. Veeam Hardened Repository) set or clear the immutable and
- append-only file attributes (FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR).
+ set or clear the immutable and append-only file attributes
+ (FS_IOC_SETFLAGS / FS_IOC_FSSETXATTR), for example backup repositories
+ that rely on immutability.
  .
- Only the configured repository directories on the host are affected; the
- container never gains CAP_LINUX_IMMUTABLE. Every request that is not
- authorized is handed back to the kernel, which denies it as usual.
+ Changes are confined to the container's own writable bind mounts below the
+ configured directories; the container never gains CAP_LINUX_IMMUTABLE.
+ Every request that is not authorized is handed back to the kernel, which
+ denies it as usual.
