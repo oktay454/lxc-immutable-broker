@@ -6,6 +6,13 @@ Files: *
 Copyright: 2026 Oktay Aktoğan <iletisim@oktayaktogan.com.tr>
 License: GPL-2+
 
+Files: docs/images/eclit-*.svg
+Copyright: Eclit
+License: Eclit-logo
+ The Eclit logo belongs to its owner and is not covered by the license of
+ this program. It is shown in the README files only to identify a supporter
+ and is not part of the binary package.
+
 License: GPL-2+
  This program is free software; you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by

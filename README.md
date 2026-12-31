@@ -136,6 +136,17 @@ tests/e2e.sh
 
 > The `insecure-test` feature replaces the host-side reopen with the caller's own path view. It exists only for this test. **Never use it in production builds.**
 
+## Supporters
+
+<a href="https://eclit.com">
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="docs/images/eclit-dark.svg">
+		<img src="docs/images/eclit-light.svg" alt="Eclit" width="200">
+	</picture>
+</a>
+
 ## License
 
 GPL-2.0-or-later
+
+The Eclit logo belongs to its owner and is not covered by this license.

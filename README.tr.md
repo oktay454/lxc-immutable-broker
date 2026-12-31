@@ -136,6 +136,17 @@ tests/e2e.sh
 
 > `insecure-test` özelliği, ana makinedeki yeniden açma adımının yerine çağıranın kendi yol görünümünü kullanır. Yalnızca bu sınama için vardır. **Üretim derlemelerinde asla kullanmayın.**
 
+## Destekleyenler
+
+<a href="https://eclit.com">
+	<picture>
+		<source media="(prefers-color-scheme: dark)" srcset="docs/images/eclit-dark.svg">
+		<img src="docs/images/eclit-light.svg" alt="Eclit" width="200">
+	</picture>
+</a>
+
 ## Lisans
 
 GPL-2.0-or-later
+
+Eclit logosu sahibine aittir ve bu lisansın kapsamında değildir.
