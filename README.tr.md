@@ -44,7 +44,7 @@ dpkg-buildpackage -us -uc -b
 ```
 
 ```bash
-apt-get install ../lxc-immutable-broker_0.2.0_amd64.deb
+apt-get install ../lxc-immutable-broker_0.2.1_amd64.deb
 ```
 
 Hizmet kendiliğinden etkinleşir ve başlar. Paketin kurduğu dosyalar:
@@ -109,6 +109,7 @@ Günlükte `[backup01] pid=… UYGULANDI flags 0x0 -> 0x10 /srv/backup/backup01/
 ## Notlar
 
 - Hizmet çalışmıyorsa include satırını içeren kapsayıcılar başlayamaz, çünkü LXC sokete bağlanamaz.
+- Bazı uygulamalar veri dizininin dışındaki kendi durum dosyalarını da `+i` yapar, örneğin `/etc` altında. Kapsayıcının kök dosya sistemindeki dosyalara hiçbir zaman izin verilmez; bu yüzden o dizini de bağlayın ve uygun dizinlere ekleyin. Aksi halde uygulama çalışmayı sürdürüp ancak daha sonra, örneğin süresi dolan kilitleri kaldırması gerektiğinde hata verebilir.
 - `lxc.mount.fstab` ile tanımlanan bağlamalar dikkate alınmaz.
 - Yalnızca x86_64 (amd64) desteklenir.
 - `LC_ALL`, `LC_MESSAGES` ya da `LANG` değeri `tr` ile başlıyorsa iletiler Türkçe, değilse İngilizce yazılır.

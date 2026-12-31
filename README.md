@@ -44,7 +44,7 @@ dpkg-buildpackage -us -uc -b
 ```
 
 ```bash
-apt-get install ../lxc-immutable-broker_0.2.0_amd64.deb
+apt-get install ../lxc-immutable-broker_0.2.1_amd64.deb
 ```
 
 The service is enabled and started automatically. This package installs:
@@ -109,6 +109,7 @@ The journal should show a line like `[backup01] pid=… APPLIED flags 0x0 -> 0x1
 ## Notes
 
 - While the service is not running, containers with the include line cannot start. LXC fails to connect to the socket.
+- Some applications also set `+i` on their own state files outside the data directory, for example under `/etc`. Files on the container's root filesystem are never permitted, so bind-mount that directory as well and make it eligible. Otherwise the application may keep working and fail only later, for example when it has to release expired locks.
 - Mounts defined with `lxc.mount.fstab` are not taken into account.
 - Only x86_64 (amd64) is supported.
 - Messages are printed in Turkish when `LC_ALL`, `LC_MESSAGES` or `LANG` starts with `tr`, otherwise in English.

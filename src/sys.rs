@@ -35,6 +35,10 @@ pub const NR_IOCTL_I386: i32 = 54;
 pub const CAP_LINUX_IMMUTABLE: u32 = 9;
 const MAX_HANDLE_SZ: usize = 128;
 
+/// Linux 6.9+: the pidfd may refer to any thread, not only a thread group leader.
+const PIDFD_THREAD: libc::c_int = libc::O_EXCL;
+const KCMP_FILES: libc::c_int = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeccompNotifSizes {
@@ -197,9 +201,27 @@ pub fn notif_id_valid(notify: RawFd, id: u64) -> bool {
 	unsafe { libc::ioctl(notify, SECCOMP_IOCTL_NOTIF_ID_VALID as libc::Ioctl, &mut id) == 0 }
 }
 
-pub fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
-	let fd = cvt_long(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) })?;
+fn pidfd_open(pid: i32, flags: libc::c_int) -> io::Result<OwnedFd> {
+	let fd = cvt_long(unsafe { libc::syscall(libc::SYS_pidfd_open, pid, flags) })?;
 	Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Opens a pidfd giving access to the file descriptors of thread `tid` in process
+/// `tgid`. A seccomp notification carries a thread id, which plain pidfd_open(2)
+/// rejects unless it is the main thread.
+pub fn pidfd_open_thread(tid: i32, tgid: i32) -> io::Result<OwnedFd> {
+	match pidfd_open(tid, PIDFD_THREAD) {
+		Err(e) if e.raw_os_error() == Some(libc::EINVAL) => pidfd_open_leader(tid, tgid),
+		result => result,
+	}
+}
+
+/// Before Linux 6.9: use the main thread, provided both share one descriptor table.
+fn pidfd_open_leader(tid: i32, tgid: i32) -> io::Result<OwnedFd> {
+	if tid != tgid && cvt_long(unsafe { libc::syscall(libc::SYS_kcmp, tid, tgid, KCMP_FILES, 0, 0) })? != 0 {
+		return Err(io::Error::from_raw_os_error(libc::EINVAL));
+	}
+	pidfd_open(tgid, 0)
 }
 
 pub fn pidfd_getfd(pidfd: RawFd, target: i32) -> io::Result<OwnedFd> {
@@ -411,4 +433,37 @@ pub fn read_struct<T: Copy>(buf: &[u8], off: usize) -> Option<T> {
 pub fn write_struct<T: Copy>(buf: &mut [u8], off: usize, v: &T) {
 	assert!(buf.len() >= off + size_of::<T>());
 	unsafe { std::ptr::write_unaligned(buf.as_mut_ptr().add(off).cast::<T>(), *v) };
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn thread_getfd(unshare: bool, open: fn(i32, i32) -> io::Result<OwnedFd>) -> io::Result<bool> {
+		std::thread::spawn(move || {
+			if unshare {
+				cvt(unsafe { libc::unshare(libc::CLONE_FILES) })?;
+			}
+			let file = self::open(Path::new("/proc/self/status"), libc::O_RDONLY)?;
+			let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+			let pidfd = open(tid, std::process::id() as i32)?;
+			let copy = pidfd_getfd(pidfd.as_raw_fd(), file.as_raw_fd())?;
+			let (a, b) = (fstat(file.as_raw_fd())?, fstat(copy.as_raw_fd())?);
+			Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+		})
+		.join()
+		.unwrap()
+	}
+
+	#[test]
+	fn descriptor_of_secondary_thread() {
+		assert!(thread_getfd(false, pidfd_open_thread).unwrap());
+	}
+
+	#[test]
+	fn descriptor_of_secondary_thread_before_6_9() {
+		assert!(thread_getfd(false, pidfd_open_leader).unwrap());
+		// Separate descriptor tables: refuse instead of picking the wrong file.
+		assert_eq!(thread_getfd(true, pidfd_open_leader).unwrap_err().raw_os_error(), Some(libc::EINVAL));
+	}
 }

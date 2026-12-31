@@ -124,6 +124,9 @@ RunCase target-test quiet   ct101 backup/ct101/a.vbk +A
 RunCase target-test quiet   ct101 backup/ct101/a.vbk -A fsxattr
 RunCase target-test reached ct101 backup/ct101/a.vbk +i
 RunCase target-test reached ct101 backup/ct101/a.vbk +a fsxattr
+RunCase target-test reached ct101 backup/ct101/a.vbk +i thread    # not the main thread
+RunCase target-test reached ct101 backup/ct101/a.vbk +i unshared  # thread with its own fd table
+RunCase target-test denied  ct101 backup/ct102/a.vbk +i thread
 RunCase target-test denied  ct101 backup/ct102/a.vbk +i          # another container's directory
 RunCase target-test denied  ct101 backup/unmounted/u.dat +i      # under mount_root, not mounted
 RunCase target-test denied  ct101 backup/share/s.dat +i          # read-only bind mount

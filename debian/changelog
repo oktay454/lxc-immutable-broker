@@ -1,3 +1,12 @@
+lxc-immutable-broker (0.2.1) unstable; urgency=medium
+
+  * Handle requests issued by a thread other than the main thread. They were
+    passed to the kernel without any log message and failed with EPERM; Veeam
+    12.1+ sets the attribute on its time log from such a thread.
+  * Log requests whose file descriptor cannot be obtained from the caller.
+
+ -- Oktay Aktoğan <iletisim@oktayaktogan.com.tr>  Thu, 31 Dec 2026 13:30:00 +0300
+
 lxc-immutable-broker (0.2.0) unstable; urgency=medium
 
   * Identify the container through its LXC monitor process; the

@@ -99,6 +99,15 @@ fn still_valid(request: &Request) -> Result<(), Skip> {
 	}
 }
 
+/// The caller's descriptor could not be obtained: log it, unless the caller is
+/// gone or passed an invalid descriptor.
+fn unreadable(request: &Request, error: &io::Error) -> Skip {
+	if error.raw_os_error() == Some(libc::EBADF) || !sys::notif_id_valid(request.notify, request.notif.id) {
+		return Skip::Quiet;
+	}
+	Skip::Deny(t!("cannot access the caller's file descriptor: {error}", "çağıranın dosya tanıtıcısına erişilemedi: {error}"))
+}
+
 fn handle(request: &Request, ctx: &Context, operation: Operation) -> Result<Verdict, Skip> {
 	let data = &request.notif.data;
 
@@ -118,9 +127,11 @@ fn handle(request: &Request, ctx: &Context, operation: Operation) -> Result<Verd
 	still_valid(request)?;
 
 	// 2) Duplicate the caller's file descriptor (same struct file).
-	let pidfd = sys::pidfd_open(request.notif.pid as i32).map_err(|_| Skip::Quiet)?;
+	let status = sys::read_all_at(request.proc_dir, "status").map_err(|e| unreadable(request, &e))?;
+	let tgid = parse_tgid(&status).ok_or_else(|| t!("cannot parse process status", "süreç durumu ayrıştırılamadı"))?;
+	let pidfd = sys::pidfd_open_thread(request.notif.pid as i32, tgid).map_err(|e| unreadable(request, &e))?;
 	still_valid(request)?;
-	let target = sys::pidfd_getfd(pidfd.as_raw_fd(), data.args[0] as u32 as i32).map_err(|_| Skip::Quiet)?;
+	let target = sys::pidfd_getfd(pidfd.as_raw_fd(), data.args[0] as u32 as i32).map_err(|e| unreadable(request, &e))?;
 	if sys::fd_flags(target.as_raw_fd()).map_err(|_| Skip::Quiet)? & libc::O_PATH != 0 {
 		return Err(Skip::Quiet);
 	}
@@ -172,6 +183,10 @@ fn changes_ia_bits(fd: RawFd, requested: &Requested) -> io::Result<bool> {
 		Requested::Flags(flags) => (sys::get_flags(fd)? ^ flags) & FS_IA_FLAGS != 0,
 		Requested::Xattr(xattr) => (sys::get_xattr(fd)?.xflags ^ xattr.xflags) & FS_XFLAG_IA != 0,
 	})
+}
+
+fn parse_tgid(status: &str) -> Option<i32> {
+	status.lines().find_map(|line| line.strip_prefix("Tgid:"))?.trim().parse().ok()
 }
 
 fn parse_status(status: &str) -> Option<(u32, u64)> {
@@ -344,8 +359,9 @@ mod tests {
 
 	#[test]
 	fn status_parse() {
-		let status = "Name:\tagent\nUid:\t1000\t100000000\t100000000\t100000000\nCapEff:\t000001ffffffffff\n";
+		let status = "Name:\tagent\nTgid:\t4242\nPid:\t4243\nUid:\t1000\t100000000\t100000000\t100000000\nCapEff:\t000001ffffffffff\n";
 		assert_eq!(parse_status(status), Some((100000000, 0x1ffffffffff)));
+		assert_eq!(parse_tgid(status), Some(4242));
 	}
 
 	#[test]

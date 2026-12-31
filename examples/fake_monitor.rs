@@ -1,6 +1,9 @@
 //! TEST TOOL: emulates the seccomp proxy behaviour of an LXC monitor.
 //!
-//! Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]
+//! Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr|thread|unshared]
+//!
+//! "thread" issues the ioctl from a second thread, "unshared" from a second thread
+//! that has its own file descriptor table.
 //!
 //! The tool re-executes itself under the process title "[lxc monitor] LXCPATH NAME",
 //! exactly like LXC does, so the broker identifies the container the real way.
@@ -64,6 +67,20 @@ fn run_child(sock: RawFd, file: &str, change: &str, mode: &str) -> ! {
 	sys::send_with_fds(sock, b"L", &[listener]).unwrap_or_else(|_| die("cannot send listener"));
 	unsafe { libc::close(listener) };
 
+	match mode {
+		"thread" | "unshared" => {
+			let (file, change, mode) = (file.to_string(), change.to_string(), mode.to_string());
+			let _ = std::thread::spawn(move || change_flag(&file, &change, &mode)).join();
+			die("thread ended")
+		}
+		_ => change_flag(file, change, mode),
+	}
+}
+
+fn change_flag(file: &str, change: &str, mode: &str) -> ! {
+	if mode == "unshared" && unsafe { libc::unshare(libc::CLONE_FILES) } != 0 {
+		die("unshare(CLONE_FILES)");
+	}
 	let fd = sys::open(Path::new(file), libc::O_RDONLY | libc::O_NONBLOCK).unwrap_or_else(|_| die("cannot open file"));
 	let (enable, flag_bit, xflag_bit) = match change {
 		"+i" => (true, FS_IMMUTABLE_FL, FS_XFLAG_IMMUTABLE),
@@ -110,7 +127,7 @@ fn main() {
 	// Phase 1: re-execute under the LXC monitor title; pass the rest via environment.
 	if !args[0].starts_with(MONITOR_TITLE) {
 		if args.len() < 6 {
-			eprintln!("Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr]");
+			eprintln!("Usage: fake_monitor SOCKET LXCPATH NAME FILE (+i|-i|+a|-a|+A|-A) [setflags|fsxattr|thread|unshared]");
 			std::process::exit(2);
 		}
 		let error = std::process::Command::new("/proc/self/exe")
